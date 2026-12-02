@@ -40,6 +40,9 @@ Anywhere else, put `gitblame/` on your `runtimepath` and call `require('gitblame
 The view opens with the cursor in the content pane at its first line; the graph pane
 cursor sits on the focused commit row, so `j`/`k` there walks the history.
 
+The content pane keeps your `wrap` setting. Wrapped continuation rows get blank space
+in the blame pane so entries stay aligned; resizing or changing wrap options updates it.
+
 Three panes:
 
 | pane | contents |

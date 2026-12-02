@@ -15,6 +15,7 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace('gitblame')
 local graph_ns = vim.api.nvim_create_namespace('gitblame.graph_selection')
+local wrap_ns = vim.api.nvim_create_namespace('gitblame.wrap')
 local views = {} -- tabpage id -> view state
 local saved_scrollopt
 local close_help -- forward declared; defined with the shortcut popup below
@@ -312,6 +313,83 @@ local function render_meta(state, line_count)
   end
 end
 
+local function sync_main_scroll(state, source)
+  if state.closing or state.syncing_scroll then return end
+  local content, meta = state.wins.content, state.wins.meta
+  if not vim.api.nvim_win_is_valid(content) or not vim.api.nvim_win_is_valid(meta) then return end
+  local target = source == content and meta or content
+  local view = vim.api.nvim_win_call(source, vim.fn.winsaveview)
+  local top, fill, skip = view.topline, view.topfill, view.skipcol
+  local function height(row)
+    return vim.api.nvim_win_text_height(content, { start_row = row - 1, end_row = row - 1 })
+  end
+  if source == content then
+    if skip > 0 and top < vim.api.nvim_buf_line_count(state.bufs.content) then
+      local h = height(top)
+      local skipped = vim.api.nvim_win_text_height(content, {
+        start_row = top - 1, end_row = top - 1, start_vcol = 0, end_vcol = skip,
+      }).all
+      fill = h.all - h.fill - skipped + height(top + 1).fill
+      top = top + 1
+    end
+    skip = 0
+  elseif top > 1 and fill > height(top).fill then
+    local remaining = fill - height(top).fill
+    top = top - 1
+    local h = height(top)
+    local skipped = h.all - h.fill - remaining
+    skip = skipped > 0 and vim.api.nvim_win_text_height(content, {
+      start_row = top - 1, end_row = top - 1, start_vcol = 0, max_height = skipped,
+    }).end_vcol or 0
+    fill = 0
+  end
+  state.syncing_scroll = true
+  vim.api.nvim_win_call(target, function()
+    local dest = vim.fn.winsaveview()
+    dest.lnum = math.max(top, view.lnum)
+    dest.topline, dest.topfill, dest.skipcol = top, fill, skip
+    vim.fn.winrestview(dest)
+  end)
+  state.syncing_scroll = false
+end
+
+-- Match actual screen heights, including linebreak, tabs and continuation indents.
+local function align_wrapped_lines(state)
+  local win, buf = state.wins.content, state.bufs.meta
+  if state.closing or not vim.api.nvim_win_is_valid(win) or not vim.api.nvim_buf_is_valid(buf) then return end
+  -- Native scrollbind counts buffer lines, not the matching virtual screen rows.
+  vim.wo[win].scrollbind = not vim.wo[win].wrap
+  vim.wo[state.wins.meta].scrollbind = not vim.wo[win].wrap
+  vim.api.nvim_buf_clear_namespace(buf, wrap_ns, 0, -1)
+  local virtual = {}
+  if vim.wo[win].wrap then
+    for row = 0, vim.api.nvim_buf_line_count(state.bufs.content) - 1 do
+      local height = vim.api.nvim_win_text_height(win, { start_row = row, end_row = row })
+      local padding = {}
+      for _ = 2, height.all - height.fill do
+        padding[#padding + 1] = { { '' } }
+      end
+      virtual[row] = padding
+    end
+  end
+  -- Padding must precede deleted rows attached below the same buffer line.
+  for _, deleted in ipairs(state.meta_virtual or {}) do
+    if deleted.above then
+      vim.api.nvim_buf_set_extmark(buf, wrap_ns, deleted.row, 0, {
+        virt_lines = deleted.lines, virt_lines_above = true,
+      })
+    else
+      virtual[deleted.row] = vim.list_extend(virtual[deleted.row] or {}, deleted.lines)
+    end
+  end
+  for row, lines in pairs(virtual) do
+    if #lines > 0 then
+      vim.api.nvim_buf_set_extmark(buf, wrap_ns, row, 0, { virt_lines = lines })
+    end
+  end
+  sync_main_scroll(state, win)
+end
+
 --- Draw the content and meta panes. `redraw_only` reuses the cached fetch and blame,
 --- so toggling markers costs no git calls at all.
 local function render_main(state, redraw_only)
@@ -319,6 +397,7 @@ local function render_main(state, redraw_only)
   if not vim.api.nvim_buf_is_valid(cbuf) or not vim.api.nvim_buf_is_valid(mbuf) then
     return
   end
+  state.meta_virtual = {}
   -- keep the reader's position when only the markers change
   local keep = {}
   for name, win in pairs({ meta = state.wins.meta, content = state.wins.content }) do
@@ -338,6 +417,7 @@ local function render_main(state, redraw_only)
     if not text then
       state.changes, state.touched, state.blame = { added = {}, removed = {}, removed_text = {} }, {}, {}
       state.line_count, state.lines = 1, {}
+      vim.api.nvim_buf_clear_namespace(mbuf, wrap_ns, 0, -1)
       state.message = 'file did not exist at ' .. short(state.focus) .. ' (' .. path .. ')'
       set_lines(cbuf, { state.message })
       set_lines(mbuf, { '' })
@@ -397,10 +477,11 @@ local function render_main(state, redraw_only)
       -- Pair the virtual rows without changing file line numbers or blame indices.
       local row = math.max(0, before - 2)
       vim.api.nvim_buf_set_extmark(cbuf, ns, row, 0, { virt_lines = content_rows, virt_lines_above = before == 1 })
-      vim.api.nvim_buf_set_extmark(mbuf, ns, row, 0, { virt_lines = meta_rows, virt_lines_above = before == 1 })
+      state.meta_virtual[#state.meta_virtual + 1] = { row = row, above = before == 1, lines = meta_rows }
     end
   end
 
+  align_wrapped_lines(state)
   for name, win in pairs({ meta = state.wins.meta, content = state.wins.content }) do
     if vim.api.nvim_win_is_valid(win) and keep[name] then
       local lnum = math.min(keep[name][1], math.max(1, #lines))
@@ -887,7 +968,7 @@ function M.open(path, literal_path)
       winfixwidth = true, foldenable = false, colorcolumn = '',
     })
     wset(content_win, {
-      scrollbind = true, scrolloff = 0, wrap = false, number = true, relativenumber = false,
+      scrollbind = true, scrolloff = 0, wrap = saved.win.wrap, number = true, relativenumber = false,
       signcolumn = 'yes', cursorline = true, spell = false, list = false, foldenable = false,
       foldcolumn = saved.win.foldcolumn,
     })
@@ -908,6 +989,31 @@ function M.open(path, literal_path)
     group = state.augroup,
     callback = function()
       highlight_connection(state, vim.api.nvim_win_get_cursor(0)[1])
+    end,
+  })
+  local function queue_alignment()
+    if state.wrap_pending then return end
+    state.wrap_pending = true
+    vim.schedule(function()
+      state.wrap_pending = false
+      align_wrapped_lines(state)
+    end)
+  end
+  vim.api.nvim_create_autocmd({ 'WinResized', 'VimResized' }, {
+    group = state.augroup,
+    callback = queue_alignment,
+  })
+  vim.api.nvim_create_autocmd('OptionSet', {
+    group = state.augroup,
+    pattern = { 'wrap', 'linebreak', 'breakindent', 'breakindentopt', 'showbreak', 'tabstop',
+      'vartabstop', 'number', 'relativenumber', 'numberwidth', 'signcolumn', 'foldcolumn', 'list', 'listchars' },
+    callback = queue_alignment,
+  })
+  vim.api.nvim_create_autocmd({ 'WinScrolled', 'CursorMoved' }, {
+    group = state.augroup,
+    callback = function()
+      local win = vim.api.nvim_get_current_win()
+      if win == content_win or win == meta_win then sync_main_scroll(state, win) end
     end,
   })
   vim.api.nvim_create_autocmd('WinClosed', {

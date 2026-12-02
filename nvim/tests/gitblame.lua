@@ -328,8 +328,8 @@ assert(#content == #want_content and table.concat(content, '\n') == table.concat
 local meta = lines(st.bufs.meta)
 assert(#meta == #content, 'meta pane must have one row per content row')
 for _, pane in ipairs({ 'meta', 'content' }) do
-  assert(vim.api.nvim_get_option_value('scrollbind', { win = st.wins[pane] }),
-    pane .. ' pane must be scrollbound')
+  assert(vim.api.nvim_get_option_value('scrollbind', { win = st.wins[pane] })
+    == not vim.wo[st.wins.content].wrap, pane .. ' uses native scrollbind only without wrapping')
 end
 local blame_first = git('blame', '--line-porcelain', head, '--', FILE):match('^(%x+)')
 assert(meta[1]:find(blame_first:sub(1, 8), 1, true),
@@ -962,6 +962,99 @@ assert(gb.open(repo .. '/' .. FILE))
 assert(vim.api.nvim_win_get_height(gb.state().wins.graph) == 3, 'the graph pane keeps at least three rows')
 gb.close()
 gb.setup({})
+
+-- Wrapped file lines keep their blame entries on the same screen row.
+local wrapped_lines = {}
+for i = 1, 30 do
+  wrapped_lines[i] = i % 3 == 1 and ('\t' .. string.rep('wide 界 words ', 12)) or ('line ' .. i)
+end
+local before_wrap = vim.deepcopy(wrapped_lines)
+table.insert(before_wrap, 2, 'deleted after a wrapped line')
+before_wrap[#before_wrap + 1] = 'deleted at EOF'
+vim.fn.writefile(before_wrap, repo .. '/' .. FILE)
+git('commit', '-am', 'wrapped baseline')
+vim.fn.writefile(wrapped_lines, repo .. '/' .. FILE)
+git('commit', '-am', 'wrapped content')
+local saved_wrap = vim.wo.wrap
+vim.wo.wrap = true
+assert(gb.open(repo .. '/' .. FILE))
+local wrapped = gb.state()
+assert(vim.wo[wrapped.wins.content].wrap, 'content must inherit wrap')
+local function aligned_rows()
+  vim.api.nvim_exec_autocmds('WinScrolled', {})
+  local function viewport_offset(win)
+    local view = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+    return vim.api.nvim_win_text_height(win, {
+      start_row = 0, end_row = view.topline - 1, end_vcol = view.skipcol,
+    }).all - view.topfill
+  end
+  assert(viewport_offset(wrapped.wins.content) == viewport_offset(wrapped.wins.meta),
+    'both panes must start at the same screen offset')
+  for row = 0, #wrapped_lines - 1 do
+    local opts = { start_row = 0, end_row = row, end_vcol = 0 }
+    assert(vim.api.nvim_win_text_height(wrapped.wins.content, opts).all
+      == vim.api.nvim_win_text_height(wrapped.wins.meta, opts).all,
+      'blame must start at the same screen offset as content line ' .. (row + 1))
+  end
+  if #vim.api.nvim_list_uis() > 0 then
+    vim.cmd('redraw')
+    for row = 1, #wrapped_lines do
+      local c = vim.fn.screenpos(wrapped.wins.content, row, 1).row
+      local m = vim.fn.screenpos(wrapped.wins.meta, row, 1).row
+      assert(c == m, ('visible blame row %d must align: content %d, meta %d; top %d/%d'):format(
+        row, c, m, vim.fn.line('w0', wrapped.wins.content), vim.fn.line('w0', wrapped.wins.meta)))
+    end
+  end
+end
+local function update_wrap()
+  -- OptionSet is suppressed during startup, including headless -l scripts.
+  vim.api.nvim_exec_autocmds('OptionSet', { pattern = 'wrap' })
+  vim.wait(100, function() return not wrapped.wrap_pending end)
+end
+aligned_rows()
+vim.wo[wrapped.wins.content].linebreak = true
+vim.wo[wrapped.wins.content].breakindent = true
+update_wrap()
+aligned_rows()
+vim.api.nvim_win_set_width(wrapped.wins.content, 45)
+vim.api.nvim_exec_autocmds('WinResized', {})
+vim.wait(100, function() return not wrapped.wrap_pending end)
+aligned_rows()
+vim.api.nvim_set_current_win(wrapped.wins.content)
+vim.api.nvim_feedkeys('10jzt', 'nx', false)
+aligned_rows()
+vim.api.nvim_set_current_win(wrapped.wins.meta)
+vim.cmd('normal! 5jzt')
+aligned_rows()
+-- A viewport starting inside a wrapped line must also align.
+vim.api.nvim_set_current_win(wrapped.wins.content)
+vim.wo.smoothscroll = true
+vim.api.nvim_win_set_cursor(0, { 13, 0 })
+vim.cmd('normal! zt')
+vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-e>', true, false, true), 'nx', false)
+aligned_rows()
+vim.api.nvim_set_current_win(wrapped.wins.meta)
+vim.api.nvim_exec_autocmds('WinScrolled', {})
+aligned_rows()
+vim.wo[wrapped.wins.content].wrap = false
+update_wrap()
+for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(wrapped.bufs.meta,
+  vim.api.nvim_create_namespace('gitblame.wrap'), 0, -1, { details = true })) do
+  for _, line in ipairs(mark[4].virt_lines or {}) do
+    assert(line[1][1] ~= '', 'nowrap must remove padding but keep deleted rows')
+  end
+end
+aligned_rows()
+vim.wo[wrapped.wins.content].wrap = true
+update_wrap()
+aligned_rows()
+assert(gb.toggle_changes())
+aligned_rows()
+assert(gb.toggle_changes())
+aligned_rows()
+gb.close()
+vim.wo.wrap = saved_wrap
+vim.wo.smoothscroll = false
 
 -- A link from b to d crosses the independent lane to c without joining it.
 local crossing = require('gitblame.graph').parse(table.concat({
