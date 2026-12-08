@@ -48,8 +48,8 @@ return {
 	  return vim.fn.getcwd(winnr, tabnr)
 	end
 
-	local function change_directory(opts, cwd)
-	  local last_query = fzf.get_last_query()
+	local function change_directory(opts, cwd, last_query)
+	  last_query = last_query or fzf.get_last_query()
 
 	  local provider_name = opts.__resume_key or "files"
 	  local is_grep_provider = provider_name:match("grep") ~= nil
@@ -96,6 +96,59 @@ return {
 
 	local function go_to_git_root(_, opts)
 	  change_directory(opts, git_root_or_cwd(opts.cwd or vim.uv.cwd()))
+	end
+
+	local function pick_directory(opts, on_select)
+	  local cwd = vim.fn.fnamemodify(opts.cwd or vim.uv.cwd(), ":p")
+	  local cmd = { "fd", "--type", "d", "--color", "never", "--print0", "--strip-cwd-prefix" }
+	  for flag, enabled in pairs({ ["--hidden"] = opts.hidden, ["--no-ignore"] = opts.no_ignore, ["--follow"] = opts.follow }) do
+		if enabled then table.insert(cmd, flag) end
+	  end
+	  if vim.fn.executable("fd") == 0 then
+		vim.notify("Directory picker requires fd", vim.log.levels.ERROR)
+		on_select(cwd)
+		return
+	  end
+	  vim.system(cmd, { cwd = cwd }, function(result)
+		vim.schedule(function()
+		  if result.code ~= 0 then
+			vim.notify(result.stderr or "Directory scan failed", vim.log.levels.ERROR)
+			on_select(cwd)
+			return
+		  end
+		  local dirs = vim.split(result.stdout, "\0", { plain = true, trimempty = true })
+		  table.sort(dirs, function(a, b)
+			local _, depth_a = a:gsub("/", "")
+			local _, depth_b = b:gsub("/", "")
+			return depth_a < depth_b or (depth_a == depth_b and a < b)
+		  end)
+		  table.insert(dirs, 1, "..")
+		  table.insert(dirs, 1, ".")
+		  fzf.fzf_exec(dirs, {
+			cwd = cwd,
+			prompt = "Directory> ",
+			previewer = false,
+			fzf_opts = { ["--scheme"] = "path", ["--tiebreak"] = "index", ["--no-multi"] = true, ["--read0"] = true, ["--print0"] = true },
+			actions = {
+			  ["default"] = function(selected)
+				local target = vim.fn.simplify(cwd .. "/" .. selected[1])
+				if vim.fn.isdirectory(target) == 0 then
+				  vim.notify("Directory no longer exists: " .. target, vim.log.levels.ERROR)
+				  target = cwd
+				end
+				on_select(target)
+			  end,
+			  ["esc"] = function() on_select(cwd) end,
+			  ["ctrl-c"] = function() on_select(cwd) end,
+			},
+		  })
+		end)
+	  end)
+	end
+
+	local function go_to_directory(_, opts)
+	  local query = fzf.get_last_query()
+	  pick_directory(opts, function(cwd) change_directory(opts, cwd, query) end)
 	end
 
 	local function parse_filetypes(value, opts)
@@ -159,6 +212,7 @@ return {
 		["ctrl-p"]  = climb_up,
 		["alt-p"]   = go_to_file_directory,
 		["alt-r"]   = go_to_git_root,
+		["alt-d"]   = { fn = go_to_directory, header = "choose directory" },
 	  },
 	  grep = {
 		["default"] = fzf.actions.file_edit_or_qf,
@@ -173,6 +227,7 @@ return {
 		["ctrl-p"]  = climb_up,
 		["alt-p"]   = go_to_file_directory,
 		["alt-r"]   = go_to_git_root,
+		["alt-d"]   = { fn = go_to_directory, header = "choose directory" },
 	  }
 	}
 	local custom_keymap = require('fzf-lua').defaults.keymap
@@ -293,6 +348,16 @@ return {
 		  end,
 		  reuse = true,
 		  header = "git root",
+		}
+		picker_actions["alt-d"] = {
+		  fn = function(_, opts)
+			capture_active_query()
+			pick_directory(opts, function(cwd)
+			  base_opts.cwd = cwd
+			  reopen_active()
+			end)
+		  end,
+		  header = "choose directory",
 		}
 		picker_actions["alt-i"] = { fn = toggle_option("no_ignore"), reuse = true, header = "toggle ignore" }
 		picker_actions["alt-h"] = { fn = toggle_option("hidden"), reuse = true, header = "toggle hidden" }

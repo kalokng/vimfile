@@ -6,6 +6,8 @@ local fzf = {
   get_last_query = function() return query end,
   setup = function(opts) setup_opts = opts end,
 }
+local directory_picker
+fzf.fzf_exec = function(items, opts) directory_picker = { items = items, opts = opts } end
 for _, provider in ipairs({ "files", "grep", "live_grep" }) do
   fzf[provider] = function(opts) last = { provider = provider, opts = opts } end
 end
@@ -131,5 +133,67 @@ local unsafe = filter_files("*.lua'; echo injected; #", { cwd = subdir })
 local expected = "rg --files --color=never --glob " .. vim.fn.shellescape("*.lua'; echo injected; #")
 assert(unsafe.cmd == expected, "filetype input must be shell escaped")
 vim.ui.input = original_input
+
+local nested = root .. "/a/deep dir"
+assert(vim.fn.mkdir(nested, "p") == 1)
+assert(vim.fn.mkdir(root .. "/.hidden") == 1)
+local function open_directory_picker(action, opts)
+  directory_picker = nil
+  action.fn({}, opts)
+  assert(vim.wait(5000, function() return directory_picker ~= nil end), "directory picker must open")
+  return directory_picker
+end
+for _, provider in ipairs({ "files", "grep" }) do
+  query = "original query"
+  local opts = { cwd = root, __resume_key = provider, search = "grep text", __call_opts = { cmd = "custom files command" } }
+  local picker = open_directory_picker(setup_opts.actions[provider]["alt-d"], opts)
+  assert(vim.deep_equal(picker.items, { ".", "..", "a/", "src/", "a/deep dir/" }), "shallower directories must come first: " .. vim.inspect(picker.items))
+  assert(picker.opts.fzf_opts["--scheme"] == "path" and picker.opts.fzf_opts["--tiebreak"] == "index")
+  query = "directory query"
+  picker.opts.actions.default({ "a/deep dir/" })
+  assert(last.provider == provider and vim.fn.simplify(last.opts.cwd .. "/") == nested .. "/")
+  assert(last.opts.query == "original query", "directory search must not replace the original query")
+  if provider == "files" then assert(last.opts.cmd == opts.__call_opts.cmd) end
+  if provider == "grep" then assert(last.opts.search == "grep text") end
+  picker.opts.actions.esc()
+  assert(vim.fn.simplify(last.opts.cwd .. "/") == root .. "/", "cancel must restore the original directory")
+  picker.opts.actions.default({ ".." })
+  assert(vim.fn.simplify(last.opts.cwd .. "/") == outside .. "/", "parent entry must move up")
+end
+local hidden_picker = open_directory_picker(setup_opts.actions.files["alt-d"], { cwd = root, hidden = true })
+assert(vim.tbl_contains(hidden_picker.items, ".hidden/"), "directory picker must honor hidden files toggle")
+
+rhs.callback()
+act("alt-t", "search text")
+act("alt-t", "lua, .vim")
+act("ctrl-g", "search text")
+last.opts.cwd = root
+query = "fuzzy text"
+local picker = open_directory_picker(last.opts.actions["alt-d"], last.opts)
+query = "deep"
+picker.opts.actions.default({ "a/deep dir/" })
+assert(last.provider == "grep" and last.opts.query == "fuzzy text" and last.opts.search == "search text")
+assert(vim.fn.simplify(last.opts.cwd .. "/") == nested .. "/")
+local _, _, directory_globs = last.opts.rg_glob_fn("search text", { glob_flag = "--glob" })
+assert(vim.deep_equal(directory_globs, { "*.lua", "*.vim" }), "Alt-D must retain filetypes and fuzzy mode")
+act("alt-t", "fuzzy text")
+query = "lua, .vim"
+picker = open_directory_picker(last.opts.actions["alt-d"], last.opts)
+picker.opts.actions["ctrl-c"]()
+assert(last.opts.prompt == "Filetype> " and last.opts.search == "lua, .vim", "cancel must restore filetype mode")
+local system, executable, notify = vim.system, vim.fn.executable, vim.notify
+local error_message
+vim.notify = function(message) error_message = message end
+vim.fn.executable = function() return 0 end
+setup_opts.actions.files["alt-d"].fn({}, { cwd = root })
+assert(error_message == "Directory picker requires fd" and last.provider == "files")
+vim.fn.executable = executable
+vim.system = function(_, _, callback) callback({ code = 1, stderr = "scan failed" }) end
+error_message = nil
+setup_opts.actions.files["alt-d"].fn({}, { cwd = root })
+assert(vim.wait(1000, function() return error_message ~= nil end))
+assert(error_message == "scan failed" and last.provider == "files", "scan failure must restore the original picker")
+vim.system, vim.notify = system, notify
+print("PASS: Alt-D lists directories by depth, honors hidden toggle, preserves queries/filters/modes, and handles cancel/parent")
 assert(vim.fn.delete(outside, "rf") == 0)
 print("PASS: files Alt-T filters filetypes, preserves query/options/directory, handles cancel/clear and escapes input")
