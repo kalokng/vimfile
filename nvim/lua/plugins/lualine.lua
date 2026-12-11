@@ -76,7 +76,7 @@ return {
 		local mode_name = { ['\022'] = '^V', ['\019'] = '^S' }
 
 		-- ---- providers, ported from the old config ------------------------------
-		-- '% 3s ' pads like galaxyline did, so mode changes don't jitter the bar.
+		-- '% 2s ' pads like galaxyline did, so mode changes don't jitter the bar.
 		local function mode_str()
 			local m = vim.fn.mode()
 			return string.format('% 2s ', mode_name[m] or m)
@@ -152,6 +152,7 @@ return {
 				symbols = { [severity] = symbol },
 				update_in_insert = false,
 				color = { fg = colors.bg, bg = bg },
+				diagnostics_color = { [severity] = { fg = colors.bg, bg = bg } },
 			}
 		end
 

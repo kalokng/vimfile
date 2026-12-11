@@ -835,7 +835,7 @@ endfunction
 
 set noautochdir
 
-map <silent> Q gq
+"map <silent> Q gq
 
 nnoremap <silent> <esc><esc> :nohl<CR>
 nnoremap <silent> <Space><Space> :call Auto_Highlight_Cword()\|set hls<CR>

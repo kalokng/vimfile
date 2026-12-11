@@ -486,10 +486,10 @@ return {
 	vim.keymap.set("v", "<M-r>", function()
 	  git_root_files(require("plugins.fzf").get_selection_escaped("en"))
 	end, { desc = "Find files at Git root with selection" })
-	vim.keymap.set("n", "<C-l>", function()
+	vim.keymap.set("n", "<M-l>", function()
 	  live_grep_with_filetypes()
 	end, { silent = true, desc = "Live grep" })
-	vim.keymap.set("v", "<C-l>", function()
+	vim.keymap.set("v", "<M-l>", function()
 	  live_grep_with_filetypes({
 		search = require("plugins.fzf").get_selection_escaped("en"),
 	  })
