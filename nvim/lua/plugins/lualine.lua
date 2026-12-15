@@ -107,11 +107,30 @@ return {
 
 		-- full path in front of the filename, but only while it still fits
 		local function file_dir()
-			local path, name = vim.fn.expand('%:p'), vim.fn.expand('%:t')
+			local path, name = vim.fn.expand('%:p:~'), vim.fn.expand('%:t')
 			if vim.fn.winwidth(0) < vim.fn.strdisplaywidth(path) + 20 then
 				return ''
 			end
 			return string.sub(path, 0, vim.fn.strridx(path, name))
+		end
+
+		local function different_cwd()
+			if vim.bo.buftype ~= '' or vim.api.nvim_buf_get_name(0) == '' then return end
+			local cwd = vim.fn.getcwd()
+			if cwd ~= vim.fn.expand('%:p:h') then return cwd end
+		end
+
+		local function working_dir()
+			local cwd = different_cwd()
+			if not cwd then return '' end
+
+			-- Reserve the full file path and room for the other status items first.
+			local space = vim.fn.winwidth(0) - vim.fn.strdisplaywidth(vim.fn.expand('%:p:~')) - 80
+			if space <= 0 then return '' end
+			local dir = vim.fn.fnamemodify(cwd, ':~')
+			if vim.fn.strdisplaywidth(dir) > space then dir = vim.fn.pathshorten(dir) end
+			if vim.fn.strdisplaywidth(dir) > space then return '' end
+			return 'pwd: ' .. dir:gsub('%%', '%%%%')
 		end
 
 		-- byte value of the character under the cursor ('×' on an empty spot)
@@ -183,7 +202,9 @@ return {
 					'filesize',
 					{ 'filetype', icon_only = true, colored = true, padding = { right = 0 }, cond = buffer_not_empty },
 					{ file_dir, padding = { left = 0, right = 0 }, cond = buffer_not_empty, color = { fg = colors.lightgray, bg = colors.bg, gui = 'bold' } },
-					{ 'filename', padding = { left = 0 }, cond = buffer_not_empty, color = { fg = colors.magenta, bg = colors.bg, gui = 'bold' } },
+					{ 'filename', padding = { left = 0 }, cond = buffer_not_empty, color = function()
+						return { fg = different_cwd() and colors.orange or colors.magenta, bg = colors.bg, gui = 'bold' }
+					end },
 					{ current_line_percent, padding = 0, separator = { left = g.arrow_l }, color = { fg = colors.fg, bg = colors.darkblue, gui = 'bold' } },
 					{ line_column, padding = 0, separator = { right = g.arrow_r }, color = { fg = colors.fg, bg = colors.darkblue } },
 					diag('error', g.err, colors.red),
@@ -193,6 +214,7 @@ return {
 				},
 				lualine_c = {
 					{ 'branch', icon = g.branch, cond = branch_visible, color = { fg = colors.orange, bg = colors.bg, gui = 'bold' } },
+					{ working_dir, color = { fg = colors.lightgray, bg = colors.bg } },
 				},
 				lualine_x = {
 					-- GetCacheFTimeStr/AliasEnc are the user's own VimL helpers
