@@ -3,7 +3,7 @@ if pcall(require, 'cmp_nvim_lsp') then
     capabilities = require('cmp_nvim_lsp').default_capabilities()
 end
 
-vim.lsp.set_log_level("off")
+vim.lsp.log.set_level("off")
 
 -- `vim.lsp.enable()` only takes a config name and an optional boolean.
 -- Put shared capabilities in the config layer so every server receives them.
@@ -11,7 +11,7 @@ vim.lsp.config('*', {
   capabilities = capabilities,
 })
 
-vim.lsp.enable('teraformls')
+vim.lsp.enable('terraformls')
 -- Keep terraform-ls scoped to Terraform modules instead of the nearest .git
 -- folder; otherwise it can index large non-Terraform workspaces.
 local function terraform_root_dir(bufnr, on_dir)
@@ -35,23 +35,18 @@ vim.lsp.config('terraformls', {
     client.server_capabilities.semanticTokensProvider = nil
   end,
   init_options = {
-    terraform = {
-      languageServer = {
-        ignoreSingleFileWarning = true,
-        indexing = {
-          ignoreDirectoryNames = {
-            ".git",
-            ".hg",
-            ".svn",
-            ".terraform",
-            ".terragrunt-cache",
-            "node_modules",
-            "vendor",
-            "dist",
-            "build",
-            "target",
-          },
-        },
+    ignoreSingleFileWarning = true,
+    indexing = {
+      ignoreDirectoryNames = {
+        ".git",
+        ".hg",
+        ".svn",
+        ".terragrunt-cache",
+        "node_modules",
+        "vendor",
+        "dist",
+        "build",
+        "target",
       },
     },
   },

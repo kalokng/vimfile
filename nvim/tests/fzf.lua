@@ -15,6 +15,20 @@ package.loaded["fzf-lua"] = fzf
 package.loaded["fzf-lua.actions"] = {}
 dofile("nvim/lua/plugins/fzf.lua").config()
 
+local original, echo = vim.o.ruler, vim.api.nvim_echo
+local message
+vim.api.nvim_echo = function(chunks) message = chunks[1] and chunks[1][1] end
+setup_opts.winopts({ cwd = '/tmp/100% done' }).on_create()
+assert(not vim.o.ruler and message == 'FZF pwd: /tmp/100% done')
+local parent = setup_opts.winopts({ cwd = '/tmp' })
+parent.on_create()
+assert(message == 'FZF pwd: /tmp')
+setup_opts.winopts({ cwd = '/tmp/' .. string.rep('x', vim.o.columns) }).on_create()
+assert(vim.fn.strdisplaywidth(message) < vim.o.columns)
+parent.on_close()
+assert(vim.o.ruler == original and not message)
+vim.api.nvim_echo = echo
+
 local context = { bname = "/tmp/project with spaces/src/main.lua" }
 query = "needle"
 for _, provider in ipairs({ "files", "grep" }) do

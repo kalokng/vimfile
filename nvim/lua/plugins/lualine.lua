@@ -120,17 +120,19 @@ return {
 			if cwd ~= vim.fn.expand('%:p:h') then return cwd end
 		end
 
-		local function working_dir()
+		local pwd_expr = '%{v:lua.LualineWorkingDir()}'
+		function _G.LualineWorkingDir()
 			local cwd = different_cwd()
 			if not cwd then return '' end
 
-			-- Reserve the full file path and room for the other status items first.
-			local space = vim.fn.winwidth(0) - vim.fn.strdisplaywidth(vim.fn.expand('%:p:~')) - 80
-			if space <= 0 then return '' end
+			-- Measure the finished bar without this expression or the %= filler.
+			local rest = vim.wo.statusline:gsub(vim.pesc(pwd_expr), '')
+			local used = vim.api.nvim_eval_statusline(rest, { maxwidth = 0 }).width
+			local space = vim.fn.winwidth(0) - used - #' pwd:  '
 			local dir = vim.fn.fnamemodify(cwd, ':~')
 			if vim.fn.strdisplaywidth(dir) > space then dir = vim.fn.pathshorten(dir) end
 			if vim.fn.strdisplaywidth(dir) > space then return '' end
-			return 'pwd: ' .. dir:gsub('%%', '%%%%')
+			return ' pwd: ' .. dir .. ' '
 		end
 
 		-- byte value of the character under the cursor ('×' on an empty spot)
@@ -214,7 +216,7 @@ return {
 				},
 				lualine_c = {
 					{ 'branch', icon = g.branch, cond = branch_visible, color = { fg = colors.orange, bg = colors.bg, gui = 'bold' } },
-					{ working_dir, color = { fg = colors.lightgray, bg = colors.bg } },
+					{ function() return pwd_expr end, padding = 0, color = { fg = colors.lightgray, bg = colors.bg } },
 				},
 				lualine_x = {
 					-- GetCacheFTimeStr/AliasEnc are the user's own VimL helpers

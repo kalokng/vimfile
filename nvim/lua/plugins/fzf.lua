@@ -515,14 +515,29 @@ return {
 	vim.api.nvim_set_hl(0, "FzfLuaDirPart", { fg = "#ff9e64", bold = true, force = true })
 	vim.api.nvim_set_hl(0, "FzfLuaFilePart", { fg = "#9ece6a", bold = true, force = true })
 
+	local saved_ruler
 	require("fzf-lua").setup({
-	  winopts = {
-		fullscreen = true,
-		preview = {
-		  layout = 'vertical',
-		  vertical = "up:45%",
-		},
-	  },
+	  winopts = function(opts)
+		return {
+		  fullscreen = true,
+		  preview = { layout = 'vertical', vertical = "up:45%" },
+		  on_create = function()
+			local cwd = vim.fn.fnamemodify(opts.cwd or vim.fn.getcwd(), ':~')
+			if saved_ruler == nil then saved_ruler = vim.o.ruler end
+			vim.o.ruler = false
+			-- The ruler starts halfway across the screen. Echo one line to avoid a hit-enter prompt.
+			local text = 'FZF pwd: %<' .. vim.fn.strtrans(cwd):gsub('%%', '%%%%')
+			local line = vim.api.nvim_eval_statusline(text, { maxwidth = vim.o.columns - 1 })
+			vim.api.nvim_echo({ { line.str } }, false, {})
+		  end,
+		  on_close = function()
+			if saved_ruler == nil then return end
+			vim.o.ruler = saved_ruler
+			vim.api.nvim_echo({}, false, {})
+			saved_ruler = nil
+		  end,
+		}
+	  end,
 	  files = {
 		cwd_prompt = false,
 	  },
